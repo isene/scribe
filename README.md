@@ -525,6 +525,12 @@ Run scribe on the bundled [`HyperListTestSuite.hl`](HyperListTestSuite.hl) to le
 
 A writer's editor. Not a programmer's editor. Not an "everything" editor. Built specifically because every other editor is bloated with features for a job the user doesn't have — and is missing the one feature a writer in 2026 actually wants: AI in the loop without leaving the buffer.
 
+## Energy
+
+The energy badge at the top works like the label on a fridge.
+[grade](https://github.com/isene/grade#grades-measured) measured scribe while nobody used the laptop. It used under 0.1 mW, which is class A.
+The classes run from A, under 1 mW, to G, over 300 mW.
+
 ## License
 
 Public domain ([Unlicense](https://unlicense.org/)).
