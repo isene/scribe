@@ -215,22 +215,7 @@ pub fn pick(initial_tab: InitialTab, refresh_panes: &mut [&mut Pane]) -> Option<
                 // pad_display, NOT format!("{:<2}"): format pads by CHAR
                 // count, so a VS16-carrying emoji (2 chars, 2 cells)
                 // got no padding and shifted the whole row left a cell.
-                let glyph_cell = format!(" {} ", style::fg(&crust::pad_display(e.glyph, 2), 255));
-                let code_cell  = if e.code.is_empty() {
-                    format!(" {:<4} ", "")
-                } else {
-                    style::fg(&format!(" {:<4} ", e.code), 220)
-                };
-                let label_w = (popup_w as usize).saturating_sub(14);
-                let label_trim: String = e.label.chars().take(label_w).collect();
-                let label_cell = style::fg(&label_trim, 252);
-                let row = format!("  {}{} {}", glyph_cell, code_cell, label_cell);
-                let row_styled = if idx == cursor {
-                    style::bg_rgb(&format!(" {} ", row.trim_end()), "3a3a4e")
-                } else {
-                    format!(" {}", row)
-                };
-                lines.push(row_styled);
+                lines.push(body_row(e, idx == cursor, content_w));
             }
         }
         // Pad to fill
@@ -292,6 +277,34 @@ pub fn pick(initial_tab: InitialTab, refresh_panes: &mut [&mut Pane]) -> Option<
     result
 }
 
+/// One line of the list: glyph, digraph code, label. The label is cut
+/// with … so the line, the cursor's included, fits `content_w` cells.
+fn body_row(e: &Entry, selected: bool, content_w: usize) -> String {
+    let glyph_cell = format!(" {} ", style::fg(&crust::pad_display(e.glyph, 2), 255));
+    let code_cell  = if e.code.is_empty() {
+        format!(" {:<4} ", "")
+    } else {
+        style::fg(&format!(" {:<4} ", e.code), 220)
+    };
+    // The row ahead of the label takes 15 cells on the cursor
+    // line (" " + "  " + glyph 4 + code 6 + " ", and one
+    // more after it), so a longer label ran past the border
+    // and the cursor line wrapped.
+    let label_w = content_w.saturating_sub(15);
+    let label_trim: String = if e.label.chars().count() > label_w {
+        e.label.chars().take(label_w.saturating_sub(1)).chain(['…']).collect()
+    } else {
+        e.label.to_string()
+    };
+    let label_cell = style::fg(&label_trim, 252);
+    let row = format!("  {}{} {}", glyph_cell, code_cell, label_cell);
+    if selected {
+        style::bg_rgb(&format!(" {} ", row.trim_end()), "3a3a4e")
+    } else {
+        format!(" {}", row)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum InitialTab {
     All,
@@ -309,5 +322,26 @@ mod tests {
         assert_eq!(found, ["🎆"]);
         assert!(EMOJI_CATEGORIES.iter().any(|c| c.name == "Activities"));
         assert!(entries_for(Tab::All).iter().any(|e| matches(e, "rofl")), "an old short label still finds its emoji");
+    }
+
+    #[test]
+    fn every_line_fits_inside_the_popup() {
+        let w = 68;
+        for e in &entries_for(Tab::All) {
+            for selected in [false, true] {
+                let row = body_row(e, selected, w);
+                assert!(crust::display_width(&row) <= w, "{} is {} cells", e.label, crust::display_width(&row));
+            }
+        }
+        let long = entries_for(Tab::All).into_iter().find(|e| e.label.chars().count() > w - 15).unwrap();
+        assert!(crust::strip_ansi(&body_row(&long, false, w)).ends_with('…'));
+    }
+
+    #[test]
+    fn no_label_says_its_name_twice() {
+        for e in &entries_for(Tab::All) {
+            let parts: Vec<&str> = e.label.split(" · ").collect();
+            assert!(parts.len() < 2 || parts[0] != parts[1], "{}", e.label);
+        }
     }
 }

@@ -54,9 +54,12 @@ def main() -> None:
             group = line.split(":", 1)[1].strip()
         elif group in GROUPS and (m := LINE.match(line)) and not SKIN.search(m[1]):
             name = m[2]
-            short = old.get(m[1].replace("️", ""), "")
-            if short and short.lower() not in name.lower():
-                name = f"{name} · {short}"
+            # An old label may already hold the name ("name · short"), from
+            # an earlier run; keep only the parts the name does not contain.
+            parts = old.get(m[1].replace("️", ""), "").split(" · ")
+            extra = [p for p in parts if p and p.lower() not in name.lower()]
+            if extra:
+                name = " · ".join([name, *extra])
             cats.setdefault(GROUPS[group], []).append((m[1], name.replace("\\", "\\\\").replace('"', '\\"')))
     total = sum(len(v) for v in cats.values())
     out = [
