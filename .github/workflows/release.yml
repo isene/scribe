@@ -23,12 +23,12 @@ jobs:
           - target: aarch64-unknown-linux-musl
             os: ubuntu-latest
             artifact: scribe-linux-aarch64
-          - target: x86_64-apple-darwin
+          # Both Mac binaries come from one Mac machine. GitHub is often
+          # short of them, and a second Mac job could wait 15 minutes and
+          # be cancelled, which stopped the whole release.
+          - target: x86_64-apple-darwin,aarch64-apple-darwin
             os: macos-latest
-            artifact: scribe-macos-x86_64
-          - target: aarch64-apple-darwin
-            os: macos-latest
-            artifact: scribe-macos-aarch64
+            artifact: scribe-macos
 
     steps:
       - name: Find the release to build
@@ -78,19 +78,23 @@ jobs:
 
       - name: Build
         working-directory: scribe
-        run: cargo build --release --target ${{ matrix.target }}
+        run: for t in $(echo "${{ matrix.target }}" | tr , ' '); do cargo build --release --target "$t"; done
 
       - name: Package
         working-directory: scribe
         run: |
-          cp target/${{ matrix.target }}/release/scribe ../${{ matrix.artifact }}
-          chmod +x ../${{ matrix.artifact }}
+          # x86_64-apple-darwin becomes scribe-macos-x86_64, and so on.
+          for t in $(echo "${{ matrix.target }}" | tr , ' '); do
+            case $t in *linux*) os=linux ;; *) os=macos ;; esac
+            cp "target/$t/release/scribe" "../scribe-$os-${t%%-*}"
+            chmod +x "../scribe-$os-${t%%-*}"
+          done
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
-          path: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact }}*
 
   release:
     name: Create Release
