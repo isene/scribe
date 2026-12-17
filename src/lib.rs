@@ -3088,99 +3088,117 @@ impl App {
                     }
                     _ => false,
                 };
-                if !line_in_sel {
-                    // Compute miss ranges first; we use them in two places.
-                    let line_end_byte = line_byte_off + line.len();
-                    let miss_ranges: Vec<(usize, usize)> = self.misspellings.iter()
-                        .filter(|m| m.end > line_byte_off && m.start < line_end_byte)
-                        .map(|m| {
-                            let s = m.start.saturating_sub(line_byte_off).min(line.len());
-                            let e = m.end.saturating_sub(line_byte_off).min(line.len());
-                            (s, e)
-                        })
-                        .collect();
-                    // Source mode: emit the highlight-styled line straight
-                    // from the pre-built `source_lines` buffer. If the line
-                    // has any misspellings we fall through to the plain
-                    // emit path so curly underlines show; lines without
-                    // misses keep their syntax colors.
-                    if !source_lines.is_empty() && miss_ranges.is_empty() && !line_is_dim {
-                        if let Some(styled) = source_lines.get(line_idx) {
-                            out.push_str(styled);
-                            break 'line;
-                        }
+                // Compute miss ranges first; we use them in two places.
+                let line_end_byte = line_byte_off + line.len();
+                let miss_ranges: Vec<(usize, usize)> = self.misspellings.iter()
+                    .filter(|m| m.end > line_byte_off && m.start < line_end_byte)
+                    .map(|m| {
+                        let s = m.start.saturating_sub(line_byte_off).min(line.len());
+                        let e = m.end.saturating_sub(line_byte_off).min(line.len());
+                        (s, e)
+                    })
+                    .collect();
+                // Source mode: emit the highlight-styled line straight
+                // from the pre-built `source_lines` buffer. If the line
+                // has any misspellings we fall through to the plain
+                // emit path so curly underlines show; lines without
+                // misses keep their syntax colors.
+                let styled_at = out.len();
+                match source_lines.get(line_idx).filter(|_| miss_ranges.is_empty() && !line_is_dim) {
+                    Some(styled) => out.push_str(styled),
+                    None => {
+                        let tokens = highlight::inline_tokens(&line);
+                        highlight::emit_email_line(&mut out, &line, base_fg, bold_until, &tokens, &miss_ranges);
                     }
-                    let tokens = highlight::inline_tokens(&line);
-                    highlight::emit_email_line(&mut out, &line, base_fg, bold_until, &tokens, &miss_ranges);
+                }
+                if !line_in_sel {
                     break 'line;
                 }
-                // Selection touches this line: char-by-char so we can apply
-                // selection bg precisely. (Email-mode fg is dropped on the
-                // selected slice — selection bg is the dominant signal.)
-                // For VisualBlock, also track display column so we can
-                // split tabs that straddle the rectangle's edge — without
-                // splitting, a tab whose expansion overlaps the v1/v2
-                // boundary lights up as one wide blob and the rectangle
-                // bulges visually.
-                let ts_render = self.tabstop();
-                let mut col = 0usize;
-                let mut disp_col = 0usize;
-                while col < line.len() {
-                    if !line.is_char_boundary(col) { col += 1; continue; }
-                    let mut ce = col + 1;
-                    while ce < line.len() && !line.is_char_boundary(ce) { ce += 1; }
-                    let glyph = &line[col..ce];
-                    let ch = glyph.chars().next().unwrap_or(' ');
-                    let cw = if ch == '\t' { ts_render - (disp_col % ts_render) } else { 1 };
-                    let abs = line_byte_off + col;
-
-                    // VisualBlock + tab → render the tab as `cw` per-cell
-                    // spaces, deciding selection per cell. Keeps the
-                    // rectangle perfect when v1 or v2 lands inside the
-                    // tab's expansion.
-                    if matches!(sel_kind, Some(Mode::VisualBlock)) && ch == '\t' {
-                        let l1 = self.visual_anchor_line.min(self.cur_line);
-                        let l2 = self.visual_anchor_line.max(self.cur_line);
-                        let in_block_line = line_idx >= l1 && line_idx <= l2;
-                        let v1 = self.vblock_anchor_vcol.min(self.vblock_cur_vcol);
-                        let v2 = self.vblock_anchor_vcol.max(self.vblock_cur_vcol);
-                        for i in 0..cw {
-                            let cell_col = disp_col + i;
-                            let cell_in = in_block_line && cell_col >= v1 && cell_col <= v2;
-                            if cell_in {
-                                out.push_str(&style::bg(" ", 238));
-                            } else {
-                                out.push(' ');
-                            }
+                // Selection touches this line: grey under the selected
+                // characters of the line as drawn, so they keep their
+                // colours. A block over a tab goes cell by cell below.
+                let block_tab = sel_kind == Some(Mode::VisualBlock) && line.contains('\t');
+                if !block_tab {
+                    let styled = out.split_off(styled_at);
+                    let n = line.chars().count();
+                    let (a, b) = match (sel_start, sel_end, sel_kind) {
+                        (Some(s), Some(e), Some(Mode::Visual)) => {
+                            let at = |x: usize| line[..x.saturating_sub(line_byte_off).min(line.len())].chars().count();
+                            (at(s), at(e))
                         }
-                    } else {
-                        let in_sel = match (sel_start, sel_end, sel_kind) {
-                            (Some(s), Some(e), Some(Mode::Visual)) => abs >= s && abs < e,
-                            (_, _, Some(Mode::VisualLine)) => {
-                                let l1 = self.visual_anchor_line.min(self.cur_line);
-                                let l2 = self.visual_anchor_line.max(self.cur_line);
-                                line_idx >= l1 && line_idx <= l2
-                            }
-                            (_, _, Some(Mode::VisualBlock)) => {
-                                let l1 = self.visual_anchor_line.min(self.cur_line);
-                                let l2 = self.visual_anchor_line.max(self.cur_line);
-                                if !(line_idx >= l1 && line_idx <= l2) { false }
-                                else {
-                                    let v1 = self.vblock_anchor_vcol.min(self.vblock_cur_vcol);
-                                    let v2 = self.vblock_anchor_vcol.max(self.vblock_cur_vcol);
-                                    disp_col >= v1 && disp_col <= v2
+                        (_, _, Some(Mode::VisualBlock)) => {
+                            let v1 = self.vblock_anchor_vcol.min(self.vblock_cur_vcol);
+                            let v2 = self.vblock_anchor_vcol.max(self.vblock_cur_vcol);
+                            (v1.min(n), (v2 + 1).min(n))
+                        }
+                        _ => (0, n),
+                    };
+                    out.push_str(&style::under_bg_chars(&styled, a, b, 238));
+                } else {
+                out.truncate(styled_at);
+                // Cell by cell so a tab that straddles the block's edge
+                // splits; otherwise it lights up as one wide blob and the
+                // rectangle bulges.
+                    let ts_render = self.tabstop();
+                    let mut col = 0usize;
+                    let mut disp_col = 0usize;
+                    while col < line.len() {
+                        if !line.is_char_boundary(col) { col += 1; continue; }
+                        let mut ce = col + 1;
+                        while ce < line.len() && !line.is_char_boundary(ce) { ce += 1; }
+                        let glyph = &line[col..ce];
+                        let ch = glyph.chars().next().unwrap_or(' ');
+                        let cw = if ch == '\t' { ts_render - (disp_col % ts_render) } else { 1 };
+                        let abs = line_byte_off + col;
+
+                        // VisualBlock + tab → render the tab as `cw` per-cell
+                        // spaces, deciding selection per cell. Keeps the
+                        // rectangle perfect when v1 or v2 lands inside the
+                        // tab's expansion.
+                        if matches!(sel_kind, Some(Mode::VisualBlock)) && ch == '\t' {
+                            let l1 = self.visual_anchor_line.min(self.cur_line);
+                            let l2 = self.visual_anchor_line.max(self.cur_line);
+                            let in_block_line = line_idx >= l1 && line_idx <= l2;
+                            let v1 = self.vblock_anchor_vcol.min(self.vblock_cur_vcol);
+                            let v2 = self.vblock_anchor_vcol.max(self.vblock_cur_vcol);
+                            for i in 0..cw {
+                                let cell_col = disp_col + i;
+                                let cell_in = in_block_line && cell_col >= v1 && cell_col <= v2;
+                                if cell_in {
+                                    out.push_str(&style::bg(" ", 238));
+                                } else {
+                                    out.push(' ');
                                 }
                             }
-                            _ => false,
-                        };
-                        if in_sel {
-                            out.push_str(&style::bg(glyph, 238));
                         } else {
-                            out.push_str(glyph);
+                            let in_sel = match (sel_start, sel_end, sel_kind) {
+                                (Some(s), Some(e), Some(Mode::Visual)) => abs >= s && abs < e,
+                                (_, _, Some(Mode::VisualLine)) => {
+                                    let l1 = self.visual_anchor_line.min(self.cur_line);
+                                    let l2 = self.visual_anchor_line.max(self.cur_line);
+                                    line_idx >= l1 && line_idx <= l2
+                                }
+                                (_, _, Some(Mode::VisualBlock)) => {
+                                    let l1 = self.visual_anchor_line.min(self.cur_line);
+                                    let l2 = self.visual_anchor_line.max(self.cur_line);
+                                    if !(line_idx >= l1 && line_idx <= l2) { false }
+                                    else {
+                                        let v1 = self.vblock_anchor_vcol.min(self.vblock_cur_vcol);
+                                        let v2 = self.vblock_anchor_vcol.max(self.vblock_cur_vcol);
+                                        disp_col >= v1 && disp_col <= v2
+                                    }
+                                }
+                                _ => false,
+                            };
+                            if in_sel {
+                                out.push_str(&style::bg(glyph, 238));
+                            } else {
+                                out.push_str(glyph);
+                            }
                         }
+                        disp_col += cw;
+                        col = ce;
                     }
-                    disp_col += cw;
-                    col = ce;
                 }
                 // VisualLine extends selection past line end visually.
                 // Use VISUAL width (post-tab-expansion), not raw char
